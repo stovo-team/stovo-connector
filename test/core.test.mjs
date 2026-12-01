@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   classifyMessage,
-  bindPairedApprovers,
   createJournal,
   createPendingApproval,
   resolveApproval,
@@ -13,6 +12,7 @@ import {
 } from '../src/core.mjs';
 
 const config = {
+  botUserId: 'bot-1',
   trigger: '@Codex',
   chats: [{ id: 'chat-1', workspace: '/work/project', approverIds: ['owner-1'] }],
 };
@@ -37,12 +37,10 @@ test('journal persists thread mapping, queued events, and dedupe state across re
   const path = join(dir, 'state.json');
   const journal = await createJournal(path);
   await journal.mapThread('chat-1', 'thread-1');
-  await journal.setRemoteCursor('chat-1', 'source-cursor-1');
   await journal.enqueue({ id: 'message-1', chatId: 'chat-1', prompt: 'inspect' });
   await journal.markProcessed('message-0');
   const restarted = await createJournal(path);
   assert.equal(restarted.threadFor('chat-1'), 'thread-1');
-  assert.equal(restarted.remoteCursorFor('chat-1'), 'source-cursor-1');
   assert.equal(restarted.isProcessed('message-0'), true);
   assert.deepEqual(restarted.pending(), [{ id: 'message-1', chatId: 'chat-1', prompt: 'inspect', status: 'queued' }]);
   const persisted = JSON.parse(await readFile(path, 'utf8'));
@@ -81,15 +79,9 @@ test('unknown approval requests are rejected and cannot be approved by chat comm
   assert.equal(createPendingApproval({ rpcId: unknown.id, method: unknown.method, chatId: 'chat-1', approverIds: ['owner-1'] }), null);
 });
 
-test('bridge config requires absolute distinct workspaces and defers the default approver to pairing', () => {
+test('bridge config requires an explicit bot identity, approvers, and absolute distinct workspaces', () => {
   assert.throws(() => validateConfig({ ...config, chats: [] }), /at least one chat/);
   assert.throws(() => validateConfig({ ...config, chats: [{ id: 'chat-1', workspace: '../project', approverIds: ['owner-1'] }] }), /absolute workspace/);
-  assert.deepEqual(validateConfig({ ...config, chats: [{ id: 'chat-1', workspace: '/work/project' }] }).chats.get('chat-1').approverIds, []);
-});
-
-test('pairing binds the linked Messenger user as default approver and preserves explicit additions', () => {
-  const policy = validateConfig({ ...config, chats: [{ ...config.chats[0], approverIds: ['additional-user'] }] });
-  const bound = bindPairedApprovers(policy, { 'chat-1': { linkedUserId: 'owner-1' } });
-  assert.deepEqual(bound.chats.get('chat-1').approverIds, ['owner-1', 'additional-user']);
-  assert.throws(() => bindPairedApprovers(policy, {}), /linked Messenger approver/);
+  assert.throws(() => validateConfig({ ...config, chats: [{ id: 'chat-1', workspace: '/work/project', approverIds: [] }] }), /requires at least one approver/);
+  assert.throws(() => validateConfig({ ...config, chats: [{ ...config.chats[0], approverIds: ['bot-1'] }] }), /bot account cannot approve/);
 });

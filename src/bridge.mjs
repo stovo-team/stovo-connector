@@ -233,23 +233,6 @@ export function createBridge({ config, journal, messenger, codexForChat, logger 
     handleMessage,
     start,
     recover,
-    async receiveRelayMessage(event) {
-      if (!event || typeof event.id !== 'string' || !event.id) throw new Error('Insight relay event has no stable event ID');
-      if (!config.chats.has(String(event.chatId ?? ''))) {
-        await journal.markProcessed(event.id);
-        return false;
-      }
-      const classified = classifyMessage(event, config);
-      if (!classified) {
-        await journal.markProcessed(event.id);
-        return false;
-      }
-      if (!await journal.enqueue(classified)) return false;
-      await journal.setCursor(classified.chatId, classified.id);
-      if (classified.control && activeTurns.has(classified.chatId)) await processEvent(classified);
-      else dispatch(classified);
-      return true;
-    },
     async close() {
       closed = true;
       for (const [chatId, { session }] of activeTurns) await session.interrupt(journal.threadFor(chatId)).catch(() => {});
