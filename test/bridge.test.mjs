@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { createBridge } from '../src/bridge.mjs';
 import { createJournal, validateConfig } from '../src/core.mjs';
 
-const config = validateConfig({ trigger: '@Codex', chats: [{ id: 'chat-1', workspace: '/work/project', approverIds: ['owner-1'] }] });
+const config = validateConfig({ botUserId: 'bot-1', trigger: '@Codex', chats: [{ id: 'chat-1', workspace: '/work/project', approverIds: ['owner-1'] }] });
 
 test('E2E fixture: explicit Messenger prompt streams into a persistent Codex thread and a separate bot reply', async () => {
   const journal = await createJournal(join(await mkdtemp(join(tmpdir(), 'stovo-bridge-e2e-')), 'state.json'));
@@ -77,7 +77,7 @@ test('E2E fixture: only the configured approver can authorize one command or pub
   assert.deepEqual(decisions, [{ decision: 'accept' }]);
 });
 
-test('relay control messages interrupt an active turn while its streamed response continues', async () => {
+test('Messenger control messages interrupt an active turn while its streamed response continues', async () => {
   const journal = await createJournal(join(await mkdtemp(join(tmpdir(), 'stovo-bridge-interrupt-')), 'state.json'));
   const sent = [];
   let started;
@@ -100,15 +100,16 @@ test('relay control messages interrupt an active turn while its streamed respons
     async edit() {},
   }, codexForChat: () => session });
 
-  await bridge.receiveRelayMessage({ id: 'relay-prompt', chatId: 'chat-1', senderId: 'owner-1', content: '@Codex work' });
+  const prompt = bridge.handleMessage({ id: 'messenger-prompt', chatId: 'chat-1', senderId: 'owner-1', content: '@Codex work' });
   await runStarted;
-  await bridge.receiveRelayMessage({ id: 'relay-stop', chatId: 'chat-1', senderId: 'owner-1', content: '/codex stop' });
-  for (let attempt = 0; attempt < 50 && !journal.isProcessed('relay-prompt'); attempt++) await new Promise((resolve) => setTimeout(resolve, 1));
+  await bridge.handleMessage({ id: 'messenger-stop', chatId: 'chat-1', senderId: 'owner-1', content: '/codex stop' });
+  for (let attempt = 0; attempt < 50 && !journal.isProcessed('messenger-prompt'); attempt++) await new Promise((resolve) => setTimeout(resolve, 1));
 
   assert.equal(interruptCount, 1);
-  assert.equal(journal.isProcessed('relay-stop'), true);
-  assert.equal(journal.isProcessed('relay-prompt'), true);
+  assert.equal(journal.isProcessed('messenger-stop'), true);
+  assert.equal(journal.isProcessed('messenger-prompt'), true);
   assert.ok(sent.some((item) => item.content === 'Codex turn interrupted.'));
+  await prompt;
   await bridge.close();
 });
 
@@ -176,7 +177,7 @@ test('file-change approvals reject paths that escape the workspace through symli
   await mkdir(workspace);
   await mkdir(outside);
   await symlink(outside, join(workspace, 'linked'));
-  const guardedConfig = validateConfig({ trigger: '@Codex', chats: [{ id: 'chat-1', workspace, approverIds: ['owner-1'] }] });
+  const guardedConfig = validateConfig({ botUserId: 'bot-1', trigger: '@Codex', chats: [{ id: 'chat-1', workspace, approverIds: ['owner-1'] }] });
   const journal = await createJournal(join(root, 'state.json'));
   await journal.mapThread('chat-1', 'thread-1');
   let requestHandler;

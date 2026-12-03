@@ -1,18 +1,22 @@
 {
-  "relay": {
-    "baseUrl": "https://insight.example.test",
-    "credentialFile": "./private/insight-relay.json"
+  "mcp": {
+    "url": "https://app.example.test/s/your-space/mcp",
+    "tokenFile": "./private/mcp-token.json"
   },
-  "trigger": "@Codex",
+  "botUserId": "connector-actor-user-id-from-stovo_connection_status",
+  "trigger": "@codex",
   "chats": [
     {
-      "id": "replace-with-allowed-chat-id",
+      "id": "allowed-chat-id",
       "workspace": "/absolute/path/to/repository",
-      "approverIds": []
+      "approverIds": [
+        "user-id-of-the-agent-creator"
+      ]
     }
   ],
   "stateFile": "./private/state.json",
   "codexHome": "./private/codex-home",
   "approvalRequirementsPath": "/etc/codex/requirements.toml",
-  "codexCommand": "codex"
+  "codexCommand": "codex",
+  "pollIntervalMs": 2000
 }
