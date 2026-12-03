@@ -10,13 +10,14 @@ function outputFrom(write) {
   return output;
 }
 
-test('CLI help describes a direct Messenger bridge without pairing', () => {
+test('CLI help describes the MCP-based bridge and setup without pairing', () => {
   const output = outputFrom(printHelp);
   assert.match(output, /Usage:/);
   assert.match(output, /Messenger/);
+  assert.match(output, /stovo-connector setup/);
   assert.doesNotMatch(output, /pair|Insight relay/i);
 });
 
 test('CLI version is available', () => {
-  assert.match(outputFrom(printVersion), /@stovo-team\/stovo-connector v0\.1\.0/);
+  assert.match(outputFrom(printVersion), /@stovo-team\/stovo-connector v0\.2\.0/);
 });

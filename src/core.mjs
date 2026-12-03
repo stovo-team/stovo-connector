@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, resolve } from 'node:path';
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 
 const supportedApprovals = new Map([
   ['item/commandExecution/requestApproval', 'command'],
@@ -182,4 +182,13 @@ export function redact(value) {
     .replace(/(authorization\s*[:=]\s*bearer\s+)[^\s,"}]+/gi, '$1[redacted]')
     .replace(/((?:access|refresh|api)[_-]?token|password|secret|credential|private[_-]?key)(["']?\s*[:=]\s*["']?)[^\s,"'}]+/gi, '$1$2[redacted]')
     .replace(/\bsk-[A-Za-z0-9_-]{12,}\b/g, '[redacted-token]');
+}
+
+export function isWithin(root, target) {
+  const rel = relative(resolve(root), resolve(target));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+
+export function requirementsAreValid(requirements) {
+  return requirements.includes('[rules]') && requirements.includes('prefix_rules') && requirements.includes('prompt-user') && ['bash', 'zsh', 'sh'].every((shell) => requirements.includes(`"${shell}"`));
 }

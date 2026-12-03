@@ -1,23 +1,22 @@
 {
-  "messenger": {
-    "apiBaseUrl": "https://messenger.example.test",
-    "socketUrl": "https://messenger.example.test",
-    "socketPath": "/socket.io"
+  "mcp": {
+    "url": "https://app.example.test/s/your-space/mcp",
+    "tokenFile": "./private/mcp-token.json"
   },
-  "botUserId": "replace-with-dedicated-messenger-account-user-id",
-  "trigger": "@Codex",
+  "botUserId": "connector-actor-user-id-from-stovo_connection_status",
+  "trigger": "@codex",
   "chats": [
     {
-      "id": "replace-with-allowed-chat-id",
+      "id": "allowed-chat-id",
       "workspace": "/absolute/path/to/repository",
       "approverIds": [
-        "replace-with-authorized-approver-user-id"
+        "user-id-of-the-agent-creator"
       ]
     }
   ],
-  "tokenFile": "./private/bot-tokens.json",
   "stateFile": "./private/state.json",
   "codexHome": "./private/codex-home",
   "approvalRequirementsPath": "/etc/codex/requirements.toml",
-  "codexCommand": "codex"
+  "codexCommand": "codex",
+  "pollIntervalMs": 2000
 }

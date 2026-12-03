@@ -1,7 +1,7 @@
 {
   "name": "@stovo-team/stovo-connector",
-  "version": "0.1.0",
-  "description": "Local companion connector bridging Stovo Messenger with Codex CLI",
+  "version": "0.2.0",
+  "description": "Local companion connector bridging Stovo Messenger with Codex CLI over the agent's MCP connection",
   "type": "module",
   "main": "src/main.mjs",
   "bin": {
@@ -40,8 +40,5 @@
     "ai-agent"
   ],
   "author": "Stovo Team",
-  "license": "Apache-2.0",
-  "dependencies": {
-    "socket.io-client": "^4.8.3"
-  }
+  "license": "Apache-2.0"
 }
