@@ -99,9 +99,19 @@ export function createJsonRpcPeer(child) {
   const pending = new Map();
   const messageHandlers = new Set();
   const serverRequestHandlers = new Set();
+  let processError;
+  let processExit;
+
+  child.on('error', (error) => {
+    processError = error;
+    for (const waiter of pending.values()) waiter.reject(new Error(`Codex app-server failed to start: ${error.message}`, { cause: error }));
+    pending.clear();
+  });
 
   function send(payload) {
-    if (child.stdin.destroyed) throw new Error('Codex app-server stdin is closed');
+    if (processError) throw new Error(`Codex app-server failed to start: ${processError.message}`, { cause: processError });
+    if (processExit) throw new Error(`Codex app-server stdin is closed (process exited ${processExit.code ?? processExit.signal ?? 'unknown'})`);
+    if (!child.stdin || child.stdin.destroyed || child.stdin.writableEnded) throw new Error('Codex app-server stdin is closed');
     child.stdin.write(`${JSON.stringify(payload)}\n`);
   }
 
@@ -138,15 +148,20 @@ export function createJsonRpcPeer(child) {
       try { dispatch(JSON.parse(line)); } catch { /* Malformed/diagnostic lines never reach the bridge. */ }
     }
   });
-  child.on('exit', () => {
-    for (const waiter of pending.values()) waiter.reject(new Error('Codex app-server exited'));
+  child.on('exit', (code, signal) => {
+    processExit = { code, signal };
+    for (const waiter of pending.values()) waiter.reject(new Error(`Codex app-server exited (${code ?? signal ?? 'unknown'})`));
     pending.clear();
   });
 
   return {
     request(method, params) {
       const id = ++sequence;
-      return new Promise((resolve, reject) => { pending.set(id, { resolve, reject }); send({ jsonrpc: '2.0', id, method, params }); });
+      return new Promise((resolve, reject) => {
+        pending.set(id, { resolve, reject });
+        try { send({ jsonrpc: '2.0', id, method, params }); }
+        catch (error) { pending.delete(id); reject(error); }
+      });
     },
     notify(method, params) { send({ jsonrpc: '2.0', method, params }); },
     respond(id, result) { send({ jsonrpc: '2.0', id, result }); },

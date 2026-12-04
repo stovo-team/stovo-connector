@@ -3,19 +3,18 @@ import { chmod, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promise
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isWithin, requirementsAreValid } from './core.mjs';
+import { isWithin } from './core.mjs';
 import { createMcpMessengerClient } from './mcp.mjs';
+import { installUserService } from './service.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const POLICY_PATH = '/etc/codex/requirements.toml';
 const SERVER_NAME = 'stovo-messenger';
 
 export function parseSetupArgs(argv) {
-  const options = { dir: null, workspace: null, service: true, policy: true };
+  const options = { dir: null, workspace: null, service: true };
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index];
     if (arg === '--no-service') options.service = false;
-    else if (arg === '--no-policy') options.policy = false;
     else if (arg === '--dir' || arg === '--workspace') {
       const value = argv[++index];
       if (!value) throw new Error(`${arg} requires a path`);
@@ -52,18 +51,22 @@ function parseString(value) {
   try { return JSON.parse(value); } catch { return value.slice(1, -1); }
 }
 
-export function buildBridgeConfig({ mcpUrl, status, chats, dir, workspaceOverride = null, existing = null }) {
+export function buildBridgeConfig({ mcpUrl, status, chats, dir, workspaceOverride = null, existing = null, codexHome = join(dir, 'private', 'codex-home'), workspaceDefault = process.cwd() }) {
   const connector = status.connector ?? {};
   if (!connector.actorUserId || !connector.alias || !connector.createdBy) throw new Error('This Stovo server is too old for automatic bridge setup; update Stovo Messenger and retry');
   if (chats.length === 0) throw new Error('No chats are allowed for this agent. In Stovo, open Connected Agents -> Configure and choose at least one chat');
   if (workspaceOverride && chats.length !== 1) throw new Error('--workspace can only be used when the agent has exactly one allowed chat');
   const previous = new Map((existing?.chats ?? []).map((chat) => [chat.id, chat.workspace]));
+  const resolvedWorkspaceDefault = resolve(workspaceDefault);
   const entries = chats.map((chat) => ({
     id: chat.id,
-    workspace: workspaceOverride ?? previous.get(chat.id) ?? (chats.length === 1 ? join(dir, 'workspace') : join(dir, 'workspaces', chat.id)),
+    workspace: workspaceOverride
+      ?? (previous.has(chat.id) && previous.get(chat.id) !== join(dir, 'workspace') && previous.get(chat.id) !== join(dir, 'workspaces', chat.id)
+        ? previous.get(chat.id)
+        : chats.length === 1 ? resolvedWorkspaceDefault : join(resolvedWorkspaceDefault, '.stovo-connector-workspaces', chat.id)),
     approverIds: [connector.createdBy],
   }));
-  const codexHome = join(dir, 'private', 'codex-home');
+  codexHome = resolve(codexHome);
   for (const entry of entries) {
     if (!isAbsolute(entry.workspace)) throw new Error('workspace must be an absolute path');
     if (isWithin(entry.workspace, codexHome) || isWithin(codexHome, entry.workspace)) throw new Error('workspace must not contain or be inside the bridge private directory');
@@ -75,15 +78,9 @@ export function buildBridgeConfig({ mcpUrl, status, chats, dir, workspaceOverrid
     trigger,
     chats: entries,
     stateFile: './private/state.json',
-    codexHome: './private/codex-home',
-    approvalRequirementsPath: POLICY_PATH,
+    codexHome,
     codexCommand: existing?.codexCommand ?? 'codex',
   };
-}
-
-export function buildSystemdUnit({ node, script, configPath }) {
-  const quote = (value) => `"${String(value).replace(/(["\\])/g, '\\$1')}"`;
-  return `[Unit]\nDescription=Stovo Local Codex Bridge\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nExecStart=${quote(node)} ${quote(script)} ${quote(configPath)}\nRestart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n`;
 }
 
 async function writePrivateFile(file, contents) {
@@ -102,6 +99,7 @@ export async function runSetup(argv, deps = {}) {
   const options = parseSetupArgs(argv);
   const dir = resolve(options.dir ?? join(home, '.stovo-connector'));
   const configFile = deps.codexConfig ?? codexConfigPath(env, home);
+  const workspaceDefault = deps.cwd ?? process.cwd();
 
   const toml = await readFile(configFile, 'utf8').catch(() => '');
   const entry = readStovoMcpEntry(toml);
@@ -114,7 +112,7 @@ export async function runSetup(argv, deps = {}) {
   const chats = (await client.listChats()).filter((chat) => chat.type !== 'archive');
 
   const existing = await readFile(join(dir, 'config.json'), 'utf8').then(JSON.parse).catch(() => null);
-  const config = buildBridgeConfig({ mcpUrl: entry.url, status, chats, dir, workspaceOverride: options.workspace ? resolve(options.workspace) : null, existing });
+  const config = buildBridgeConfig({ mcpUrl: entry.url, status, chats, dir, workspaceOverride: options.workspace ? resolve(options.workspace) : null, existing, codexHome: dirname(configFile), workspaceDefault });
   for (const chat of config.chats) {
     if (options.workspace || !(await stat(chat.workspace).catch(() => null))) await mkdir(chat.workspace, { recursive: true });
     if (!(await stat(chat.workspace)).isDirectory()) throw new Error(`workspace is not a directory: ${chat.workspace}`);
@@ -127,32 +125,31 @@ export async function runSetup(argv, deps = {}) {
   out(`Configured ${config.trigger} for ${config.chats.length} chat(s) in ${dir}`);
   for (const chat of config.chats) out(`  chat ${chat.id}: workspace ${chat.workspace}`);
 
-  let policyOk = requirementsAreValid(await readFile(POLICY_PATH, 'utf8').catch(() => ''));
-  const policySource = resolve(here, '..', 'requirements.example.toml');
-  const policyCommand = `sudo install -D -m 644 ${policySource} ${POLICY_PATH}`;
-  if (!policyOk && options.policy) {
-    out(`Codex needs a managed approval policy at ${POLICY_PATH} (one-time, requires administrator rights).`);
-    out(`Running: ${policyCommand}`);
-    const asRoot = typeof process.getuid === 'function' && process.getuid() === 0;
-    const result = asRoot ? run('install', ['-D', '-m', '644', policySource, POLICY_PATH]) : run('sudo', ['install', '-D', '-m', '644', policySource, POLICY_PATH]);
-    policyOk = result?.status === 0 && requirementsAreValid(await readFile(POLICY_PATH, 'utf8').catch(() => ''));
-  }
-  if (!policyOk) out(`Approval policy is not installed. Run once: ${policyCommand}`);
-
-  const start = `node ${resolve(here, '..', 'bin', 'stovo-connector.mjs')} ${configPath}`;
   let serviceOk = false;
-  if (options.service && process.platform === 'linux' && policyOk) {
-    const unitDir = join(env.XDG_CONFIG_HOME ? resolve(env.XDG_CONFIG_HOME) : join(home, '.config'), 'systemd', 'user');
-    await mkdir(unitDir, { recursive: true });
-    await writeFile(join(unitDir, 'stovo-connector.service'), buildSystemdUnit({ node: process.execPath, script: resolve(here, '..', 'bin', 'stovo-connector.mjs'), configPath }));
-    const steps = [['daemon-reload'], ['enable', 'stovo-connector.service'], ['restart', 'stovo-connector.service']];
-    serviceOk = steps.every((args) => run('systemctl', ['--user', ...args])?.status === 0);
-    if (!serviceOk) out('Could not start the systemd user service.');
+  let serviceMessage = '';
+  if (options.service) {
+    const installed = await installUserService({
+      platform: deps.platform ?? process.platform,
+      home,
+      env,
+      dir,
+      node: process.execPath,
+      script: resolve(here, '..', 'bin', 'stovo-connector.mjs'),
+      configPath,
+      workspace: config.chats[0].workspace,
+      userId: deps.userId,
+      uid: deps.uid,
+      run,
+    });
+    serviceOk = installed.ok;
+    serviceMessage = installed.message;
+    out(installed.message);
+    if (!installed.ok) throw new Error(installed.message || 'Could not install the user service.');
   }
   if (serviceOk) {
-    out('Bridge service installed and started (restarts on failure and at login). Logs: journalctl --user -u stovo-connector -f');
     out(`Send a message starting with ${config.trigger} in an allowed chat to test it.`);
-  } else if (policyOk) out(`Start the bridge manually: ${start}`);
-  else out(`After installing the policy, start the bridge: ${start}`);
-  return { configPath, policyOk, serviceOk, config };
+  } else if (!options.service) {
+    out(`Start the bridge manually: ${process.execPath} ${resolve(here, '..', 'bin', 'stovo-connector.mjs')} ${configPath}`);
+  }
+  return { configPath, serviceOk, serviceMessage, config };
 }

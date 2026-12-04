@@ -2,9 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createPoller } from '../src/poller.mjs';
 
-function fixture({ cursor = null, pages }) {
+function fixture({ cursor = null, cursorTime = null, pages }) {
   const handled = [];
   const cursors = new Map(cursor ? [['chat-1', cursor]] : []);
+  const cursorTimes = new Map(cursorTime ? [['chat-1', cursorTime]] : []);
   let call = 0;
   return {
     handled, cursors,
@@ -12,7 +13,11 @@ function fixture({ cursor = null, pages }) {
       chatIds: ['chat-1'],
       messenger: { history: async () => ({ messages: pages[Math.min(call++, pages.length - 1)] }) },
       bridge: { handleMessage: async (message) => { handled.push(message.id); } },
-      journal: { cursorFor: (id) => cursors.get(id) ?? null, setCursor: async (id, value) => { cursors.set(id, value); } },
+      journal: {
+        cursorFor: (id) => cursors.get(id) ?? null,
+        cursorTimeFor: (id) => cursorTimes.get(id) ?? null,
+        setCursor: async (id, value, time) => { cursors.set(id, value); if (time) cursorTimes.set(id, time); },
+      },
       sleep: async () => {},
     }),
   };
@@ -34,6 +39,25 @@ test('messages after the saved cursor are handled once, in order', async () => {
   await poller.pollOnce();
   await poller.pollOnce();
   assert.deepEqual(handled, ['b', 'c']);
+});
+
+test('newer messages are handled when Messenger returns them before older bot messages', async () => {
+  const cursor = m('bot-reply');
+  cursor.createdAt = '2026-12-04T09:33:10.965Z';
+  const newerMention = m('new-mention');
+  newerMention.createdAt = '2026-12-04T10:53:11.416Z';
+  const olderReply = m('older-reply');
+  olderReply.createdAt = '2026-12-04T09:17:15.557Z';
+  const olderInterrupt = m('older-interrupt');
+  olderInterrupt.createdAt = '2026-12-04T09:32:01.352Z';
+  const page = [newerMention, olderReply, olderInterrupt, cursor];
+  const { poller, handled, cursors } = fixture({ cursor: 'bot-reply', pages: [page, page] });
+
+  await poller.pollOnce();
+  await poller.pollOnce();
+
+  assert.deepEqual(handled, ['new-mention']);
+  assert.equal(cursors.get('chat-1'), 'new-mention');
 });
 
 test('a cursor that scrolled out of the page rebaselines instead of replaying', async () => {
