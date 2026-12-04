@@ -1,10 +1,10 @@
-import { chmod, lstat, mkdir, readFile, stat } from 'node:fs/promises';
+import { lstat, readFile, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 import { createBridge } from './bridge.mjs';
 import { createCodexSession, createJsonRpcPeer } from './codex.mjs';
-import { createJournal, isWithin, requirementsAreValid, validateConfig } from './core.mjs';
+import { createJournal, isWithin, validateConfig } from './core.mjs';
 import { createMcpMessengerClient } from './mcp.mjs';
 import { createPoller } from './poller.mjs';
 
@@ -19,26 +19,17 @@ export async function startBridge(configPath = process.argv[2] ?? './config.json
   const tokenPath = resolve(configDir, mcpConfig.tokenFile ?? '');
   const statePath = resolve(configDir, rawConfig.stateFile ?? '');
   const codexHome = resolve(configDir, rawConfig.codexHome ?? '');
-  if (!mcpConfig.tokenFile || !rawConfig.stateFile || !rawConfig.codexHome) throw new Error('mcp.tokenFile, stateFile, and isolated codexHome are required');
+  if (!mcpConfig.tokenFile || !rawConfig.stateFile || !rawConfig.codexHome) throw new Error('mcp.tokenFile, stateFile, and codexHome are required');
   if (!mcpConfig.url) throw new Error('mcp.url is required (the Stovo Messenger MCP URL of this agent)');
   if (!isAbsolute(codexHome) || policyConfig.chats.size === 0) throw new Error('Codex home and chat configuration are invalid');
   for (const chat of policyConfig.chats.values()) {
     const workspaceInfo = await stat(chat.workspace).catch(() => null);
     if (!workspaceInfo?.isDirectory()) throw new Error(`configured workspace is not a directory: ${chat.id}`);
-    if (isWithin(chat.workspace, codexHome) || isWithin(codexHome, chat.workspace)) throw new Error('isolated codexHome must be outside every configured workspace');
-  }
-  const requirementsPath = rawConfig.approvalRequirementsPath ?? '';
-  if (!isAbsolute(requirementsPath)) throw new Error('approvalRequirementsPath must be the absolute path to Codex managed requirements.toml');
-  if (process.platform !== 'win32' && requirementsPath !== '/etc/codex/requirements.toml') throw new Error('Unix approvalRequirementsPath must be /etc/codex/requirements.toml so the app-server loads the same managed policy');
-  const requirements = await readFile(requirementsPath, 'utf8').catch(() => '');
-  if (!requirementsAreValid(requirements)) {
-    throw new Error('managed Codex command approval rules are missing; run "stovo-connector setup" or install requirements.example.toml before starting the bridge');
+    if (isWithin(chat.workspace, codexHome) || isWithin(codexHome, chat.workspace)) throw new Error('Codex home must be outside every configured workspace');
   }
   const tokenStat = await lstat(tokenPath).catch(() => null);
   if (!tokenStat?.isFile()) throw new Error(`private MCP token file is missing: ${tokenPath}`);
   if (process.platform !== 'win32' && (tokenStat.mode & 0o077) !== 0) throw new Error('MCP token file permissions must be 0600');
-  await mkdir(codexHome, { recursive: true, mode: 0o700 });
-  await chmod(codexHome, 0o700);
   const token = JSON.parse(await readFile(tokenPath, 'utf8')).token;
   if (!token) throw new Error('MCP token file must contain a "token" field');
 
@@ -51,20 +42,51 @@ export async function startBridge(configPath = process.argv[2] ?? './config.json
   for (const chatId of allowedChatIds) if (!visibleChats.has(chatId)) throw new Error(`chat ${chatId} is no longer allowed for this Stovo connection; rerun "stovo-connector setup"`);
 
   const journal = await createJournal(statePath);
+  const logger = (event, details) => process.stderr.write(`${event} ${JSON.stringify(details)}\n`);
+  let shuttingDown = false;
+  let restartScheduled = false;
+  const failService = (event, details) => {
+    logger(event, details);
+    if (shuttingDown || restartScheduled) return;
+    restartScheduled = true;
+    process.exitCode = 1;
+    process.kill(process.pid, 'SIGTERM');
+  };
   const appServer = spawn(rawConfig.codexCommand ?? 'codex', ['app-server', '--stdio', '-c', 'mcp_servers={}'], {
     cwd: [...policyConfig.chats.values()][0].workspace,
     env: {
       PATH: process.env.PATH ?? '',
-      HOME: process.env.HOME ?? '',
-      USER: process.env.USER ?? '',
-      TMPDIR: process.env.TMPDIR ?? '/tmp',
-      LANG: process.env.LANG ?? 'C.UTF-8',
+      HOME: process.env.HOME ?? process.env.USERPROFILE ?? '',
+      USER: process.env.USER ?? process.env.USERNAME ?? '',
+      TMPDIR: process.env.TMPDIR ?? process.env.TEMP ?? process.env.TMP ?? '/tmp',
+      LANG: process.env.LANG ?? '',
       CODEX_HOME: codexHome,
       NO_COLOR: '1',
+      ...(process.platform === 'win32' ? {
+        USERPROFILE: process.env.USERPROFILE ?? '',
+        SYSTEMROOT: process.env.SYSTEMROOT ?? process.env.SystemRoot ?? '',
+        APPDATA: process.env.APPDATA ?? '',
+        LOCALAPPDATA: process.env.LOCALAPPDATA ?? '',
+        TEMP: process.env.TEMP ?? '',
+        TMP: process.env.TMP ?? '',
+        COMSPEC: process.env.COMSPEC ?? process.env.ComSpec ?? '',
+      } : {}),
     },
     stdio: ['pipe', 'pipe', 'pipe'],
+    shell: process.platform === 'win32',
   });
-  appServer.stderr.on('data', () => {});
+  const appServerExited = new Promise((resolveExit) => appServer.once('exit', (code, signal) => resolveExit({ code, signal })));
+  appServer.stderr.setEncoding('utf8');
+  appServer.stderr.on('data', (chunk) => {
+    const message = chunk.trim()
+      .replace(/(bearer\s+)\S+/gi, '$1[redacted]')
+      .replace(/((?:authorization|api[_-]?key|access[_-]?token|refresh[_-]?token)\s*[:=]\s*)\S+/gi, '$1[redacted]');
+    if (message) logger('codex-app-server-stderr', { message: message.slice(0, 2000) });
+  });
+  appServer.on('error', (error) => failService('codex-app-server-spawn-failed', { code: error.code, message: error.message }));
+  appServer.on('exit', (code, signal) => {
+    if (!shuttingDown) failService('codex-app-server-exited', { code, signal });
+  });
   const rpc = createJsonRpcPeer(appServer);
   const sessions = new Map();
   const codexForChat = (chatId) => {
@@ -72,7 +94,6 @@ export async function startBridge(configPath = process.argv[2] ?? './config.json
     if (!sessions.has(chatId)) sessions.set(chatId, createCodexSession(rpc));
     return sessions.get(chatId);
   };
-  const logger = (event, details) => process.stderr.write(`${event} ${JSON.stringify(details)}\n`);
   // The poller owns catch-up, so the bridge only needs to send and edit replies.
   const bridge = createBridge({
     config: policyConfig,
@@ -86,9 +107,12 @@ export async function startBridge(configPath = process.argv[2] ?? './config.json
 
   const stopping = new Promise((resolveStop) => {
     const stop = async () => {
+      shuttingDown = true;
       poller.stop();
       await bridge.close();
       for (const session of sessions.values()) await session.close();
+      if (appServer.exitCode === null && appServer.signalCode === null) appServer.kill('SIGTERM');
+      await Promise.race([appServerExited, new Promise((resolveExit) => setTimeout(resolveExit, 2000))]);
       resolveStop();
     };
     process.once('SIGINT', stop);
@@ -105,7 +129,7 @@ function safeLog(error) {
 }
 
 export function printHelp(stream = process.stdout) {
-  stream.write(`Stovo Connector - Local Codex bridge for Stovo Messenger\n\nUsage:\n  stovo-connector setup [options]   Configure the bridge from this machine's Codex MCP settings\n  stovo-connector [config-path]     Run the bridge\n\nSetup options:\n  --dir <path>        Bridge directory (default: ~/.stovo-connector)\n  --workspace <path>  Workspace for the allowed chat (only with exactly one chat)\n  --no-service        Do not install or start the user service\n  --no-policy         Do not try to install /etc/codex/requirements.toml\n\nOptions:\n  -h, --help      Show this help message\n  -v, --version   Show version\n\nThe bridge reuses the agent's Stovo Messenger MCP connection; no separate account, token or Insight is required.\n`);
+  stream.write(`Stovo Connector - Local Codex bridge for Stovo Messenger\n\nUsage:\n  stovo-connector setup [options]   Configure the bridge and install its user service\n  stovo-connector [config-path]     Run the bridge\n\nSetup options:\n  --dir <path>        Bridge directory (default: ~/.stovo-connector)\n  --workspace <path>  Workspace for the allowed chat (only with exactly one chat)\n  --no-service        Configure without installing a service\n\nOptions:\n  -h, --help      Show this help message\n  -v, --version   Show version\n\nThe bridge reuses the agent's Stovo Messenger MCP connection; no separate account, token or Insight is required.\n`);
 }
 
 export function printVersion(stream = process.stdout) { stream.write('@stovo-team/stovo-connector v0.2.0\n'); }

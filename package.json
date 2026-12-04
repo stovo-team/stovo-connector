@@ -12,7 +12,6 @@
     "src",
     "fixtures",
     "config.example.json",
-    "requirements.example.toml",
     "README.md",
     "LICENSE"
   ],

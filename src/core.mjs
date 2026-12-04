@@ -49,12 +49,12 @@ export function classifyMessage(message, config) {
   if (command) {
     const rest = (command[1] ?? '').trim();
     const control = parseControl(rest);
-    return { id: String(message.id), chatId, senderId, ...(control ? { control } : { prompt: rest || 'Please respond in this chat.' }) };
+    return { id: String(message.id), chatId, senderId, createdAt: message.createdAt, ...(control ? { control } : { prompt: rest || 'Please respond in this chat.' }) };
   }
   const mention = new RegExp(`^${escapeRegExp(config.trigger)}(?:\\s+([\\s\\S]*))?$`, 'i').exec(content);
   if (!mention) return null;
   const prompt = (mention[1] ?? '').trim();
-  return { id: String(message.id), chatId, senderId, prompt: prompt || 'Please respond in this chat.' };
+  return { id: String(message.id), chatId, senderId, createdAt: message.createdAt, prompt: prompt || 'Please respond in this chat.' };
 }
 
 function parseControl(value) {
@@ -75,10 +75,11 @@ export async function createJournal(filePath) {
     data = JSON.parse(await readFile(filePath, 'utf8'));
   } catch (error) {
     if (error.code !== 'ENOENT') throw new Error(`bridge state is unreadable: ${error.message}`);
-    data = { version: 1, threads: {}, cursors: {}, processed: [], queue: [], approvals: {}, replies: {} };
+    data = { version: 1, threads: {}, cursors: {}, cursorTimes: {}, processed: [], queue: [], approvals: {}, replies: {} };
   }
   data.cursors ??= {};
-  if (data.version !== 1 || !isPlainObject(data.threads) || !isPlainObject(data.cursors) || !Array.isArray(data.processed) || !Array.isArray(data.queue) || !isPlainObject(data.approvals) || !isPlainObject(data.replies)) {
+  data.cursorTimes ??= {};
+  if (data.version !== 1 || !isPlainObject(data.threads) || !isPlainObject(data.cursors) || !isPlainObject(data.cursorTimes) || !Array.isArray(data.processed) || !Array.isArray(data.queue) || !isPlainObject(data.approvals) || !isPlainObject(data.replies)) {
     throw new Error('bridge state has an unsupported or invalid format');
   }
   let tail = Promise.resolve();
@@ -99,7 +100,13 @@ export async function createJournal(filePath) {
     },
     threadFor(chatId) { return data.threads[chatId] ?? null; },
     cursorFor(chatId) { return data.cursors[chatId] ?? null; },
-    async setCursor(chatId, messageId) { return mutate((state) => { state.cursors[chatId] = messageId; }); },
+    cursorTimeFor(chatId) { return data.cursorTimes[chatId] ?? null; },
+    async setCursor(chatId, messageId, createdAt) {
+      return mutate((state) => {
+        state.cursors[chatId] = messageId;
+        if (typeof createdAt === 'string' && Number.isFinite(Date.parse(createdAt))) state.cursorTimes[chatId] = createdAt;
+      });
+    },
     isProcessed(messageId) { return data.processed.includes(messageId); },
     async enqueue(event) {
       return mutate((state) => {
@@ -187,8 +194,4 @@ export function redact(value) {
 export function isWithin(root, target) {
   const rel = relative(resolve(root), resolve(target));
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
-}
-
-export function requirementsAreValid(requirements) {
-  return requirements.includes('[rules]') && requirements.includes('prefix_rules') && requirements.includes('prompt-user') && ['bash', 'zsh', 'sh'].every((shell) => requirements.includes(`"${shell}"`));
 }

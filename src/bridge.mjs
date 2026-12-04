@@ -176,37 +176,46 @@ export function createBridge({ config, journal, messenger, codexForChat, logger 
     const event = classifyMessage(message, config);
     if (event) {
       if (!await journal.enqueue(event)) return;
-      await journal.setCursor(event.chatId, event.id);
+      await journal.setCursor(event.chatId, event.id, event.createdAt);
       if (event.control) return processEvent(event);
       return serialized(event.chatId, () => processEvent(event));
     }
     const chatId = String(message?.chatId ?? '');
-    if (config.chats.has(chatId) && message?.id && message?.origin !== 'local_codex_bridge') await journal.setCursor(chatId, String(message.id));
+    if (config.chats.has(chatId) && message?.id && message?.origin !== 'local_codex_bridge') await journal.setCursor(chatId, String(message.id), message.createdAt);
   }
 
   async function recoverChat(chatId) {
     const cursor = journal.cursorFor(chatId);
-    const collected = [];
-    let before;
-    let found = !cursor;
-    for (let page = 0; page < 10; page++) {
-      const history = await messenger.history(chatId, { before, limit: 100 });
-      const messages = Array.isArray(history?.messages) ? history.messages : [];
-      if (!cursor) {
-        const latest = messages.at(-1);
-        if (latest?.id) await journal.setCursor(chatId, latest.id);
+    const history = await messenger.history(chatId, { limit: 100 });
+    const messages = Array.isArray(history?.messages) ? history.messages : [];
+    const timestamp = (message) => {
+      const value = Date.parse(message?.createdAt ?? '');
+      return Number.isFinite(value) ? value : null;
+    };
+    const latest = messages.reduce((newest, message) => {
+      const currentTime = timestamp(message);
+      return currentTime !== null && (!newest || currentTime >= timestamp(newest)) ? message : newest;
+    }, null) ?? messages.at(-1);
+    if (!cursor) {
+      if (latest?.id) await journal.setCursor(chatId, latest.id, latest.createdAt);
+      return;
+    }
+    const cursorMessage = messages.find((message) => String(message.id) === cursor);
+    const cursorTime = journal.cursorTimeFor?.(chatId) ?? cursorMessage?.createdAt;
+    const cursorTimestamp = cursorTime ? Date.parse(cursorTime) : null;
+    let collected;
+    if (Number.isFinite(cursorTimestamp)) {
+      collected = messages.filter((message) => {
+        const messageTimestamp = timestamp(message);
+        return messageTimestamp !== null && messageTimestamp > cursorTimestamp;
+      });
+    } else {
+      const index = messages.findIndex((message) => String(message.id) === cursor);
+      if (index < 0) {
+        logger('recovery-cursor-not-found', { chatId });
         return;
       }
-      for (const message of messages) {
-        if (String(message.id) === cursor) { found = true; break; }
-        collected.push(message);
-      }
-      if (found || !history?.hasMore || !history?.nextBefore) break;
-      before = history.nextBefore;
-    }
-    if (!found) {
-      logger('recovery-cursor-not-found', { chatId });
-      return;
+      collected = messages.slice(index + 1);
     }
     collected.sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
     for (const message of collected) await handleMessage(message);

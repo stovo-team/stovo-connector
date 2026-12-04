@@ -15,8 +15,7 @@
     }
   ],
   "stateFile": "./private/state.json",
-  "codexHome": "./private/codex-home",
-  "approvalRequirementsPath": "/etc/codex/requirements.toml",
+  "codexHome": "/absolute/path/to/the/current/users/.codex",
   "codexCommand": "codex",
   "pollIntervalMs": 2000
 }

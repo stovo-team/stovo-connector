@@ -44,6 +44,54 @@ test('E2E fixture: explicit Messenger prompt streams into a persistent Codex thr
   assert.ok(edits.some((reply) => reply.messageId === 'reply-1' && reply.content === 'Working complete.'));
 });
 
+test('startup recovery processes a newer mention even when it precedes older bot replies in history', async () => {
+  let cursor = 'bot-reply';
+  let cursorTime = null;
+  const queued = new Set();
+  const processed = new Set();
+  const prompts = [];
+  const sent = [];
+  const journal = {
+    cursorFor: () => cursor,
+    cursorTimeFor: () => cursorTime,
+    async setCursor(_chatId, id, time) { cursor = id; if (time) cursorTime = time; },
+    async recoverInterrupted() { return []; },
+    async clearApprovals() {},
+    pending() { return []; },
+    async enqueue(event) { if (queued.has(event.id) || processed.has(event.id)) return false; queued.add(event.id); return true; },
+    async begin(id) { return queued.has(id) && !processed.has(id); },
+    async markProcessed(id) { processed.add(id); },
+    replyFor() { return null; },
+    async setReply() {},
+    async mapThread() {},
+    threadFor() { return null; },
+  };
+  const messages = [
+    { id: 'new-mention', chatId: 'chat-1', senderId: 'owner-1', content: '@Codex recover this', createdAt: '2026-12-04T10:53:11.416Z' },
+    { id: 'old-reply', chatId: 'chat-1', senderId: 'bot-1', content: 'previous reply', createdAt: '2026-12-04T09:17:15.557Z' },
+    { id: 'bot-reply', chatId: 'chat-1', senderId: 'bot-1', content: 'latest page item', createdAt: '2026-12-04T09:33:10.965Z' },
+  ];
+  const bridge = createBridge({
+    config, journal,
+    messenger: {
+      async history() { return { messages, hasMore: true }; },
+      async send(_chatId, content) { sent.push(content); return { id: `reply-${sent.length}` }; },
+      async edit() {},
+    },
+    codexForChat: () => ({
+      onServerRequest() {},
+      async run({ prompt, onThread }) { prompts.push(prompt); await onThread('thread-recovered'); return { threadId: 'thread-recovered', text: 'recovered response', status: 'completed' }; },
+    }),
+  });
+
+  await bridge.start();
+
+  assert.deepEqual(prompts, ['recover this']);
+  assert.ok(sent.includes('recovered response'));
+  assert.equal(cursor, 'new-mention');
+  assert.equal(cursorTime, '2026-12-04T10:53:11.416Z');
+});
+
 test('E2E fixture: only the configured approver can authorize one command or publish action', async () => {
   const journal = await createJournal(join(await mkdtemp(join(tmpdir(), 'stovo-bridge-approval-')), 'state.json'));
   const sent = [];

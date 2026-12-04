@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createCodexSession } from '../src/codex.mjs';
+import { createCodexSession, createJsonRpcPeer } from '../src/codex.mjs';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 
 class FakeRpc {
   requests = [];
@@ -35,4 +37,30 @@ test('Codex session initializes required approvals, pins cwd, resumes mapped thr
   await session.run({ workspace: '/work/project', prompt: 'continue', threadId: 'thread-1' });
   assert.ok(rpc.requests.some((r) => r.method === 'thread/resume' && r.params.threadId === 'thread-1'));
   assert.deepEqual(deltas, ['hello', 'hello']);
+});
+
+function fakeChild() {
+  const child = new EventEmitter();
+  child.stdin = new PassThrough();
+  child.stdout = new PassThrough();
+  child.kill = () => true;
+  return child;
+}
+
+test('Codex app-server spawn errors are reported instead of looking like closed stdin', async () => {
+  const child = fakeChild();
+  const rpc = createJsonRpcPeer(child);
+  const request = rpc.request('initialize', {});
+  child.emit('error', Object.assign(new Error('spawn codex ENOENT'), { code: 'ENOENT' }));
+  await assert.rejects(request, /Codex app-server failed to start: spawn codex ENOENT/);
+  assert.throws(() => rpc.notify('initialized', {}), /failed to start.*ENOENT/);
+});
+
+test('Codex app-server exit code is preserved when stdin closes', async () => {
+  const child = fakeChild();
+  const rpc = createJsonRpcPeer(child);
+  const request = rpc.request('initialize', {});
+  child.emit('exit', 1, null);
+  await assert.rejects(request, /Codex app-server exited \(1\)/);
+  assert.throws(() => rpc.notify('initialized', {}), /stdin is closed \(process exited 1\)/);
 });
